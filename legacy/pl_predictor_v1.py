@@ -1,3 +1,11 @@
+# TO RUN THE CODE REMEMBER
+# cd ~/Projects/PremierLeaguePredictor
+# source ../.venv/bin/activate
+# python pl_predictor.py
+
+# TO STOP RUNNNIG IT
+# deactivate
+
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
