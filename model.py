@@ -22,7 +22,7 @@ from sklearn.model_selection import ParameterGrid
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from features import FEATURE_COLUMNS
+from features import FEATURE_COLUMNS, MARKET_COLUMNS
 
 LABELS = ["H", "D", "A"]
 LABEL_NAMES = {"H": "Home Win", "D": "Draw", "A": "Away Win"}
@@ -49,11 +49,16 @@ class Candidate:
     param_grid: dict
     features: list = field(default_factory=lambda: list(FEATURE_COLUMNS))
 
+    @property
+    def needs_odds(self):
+        return any(f in MARKET_COLUMNS for f in self.features)
+
     def build(self, params):
         return clone(self.estimator).set_params(**params)
 
 
-def candidates():
+def candidates(include_market=False):
+    """Stats-only models; with include_market, only the stats + market model."""
     logistic = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
     c_values = [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
     # scikit-learn 1.10 replaced C with alpha (alpha = 1 / C, same results)
@@ -61,6 +66,14 @@ def candidates():
         strength = {"logisticregression__alpha": [1 / c for c in c_values]}
     else:
         strength = {"logisticregression__C": c_values}
+
+    if include_market:
+        return [Candidate(
+            name="Logistic regression (Elo + market)",
+            estimator=logistic,
+            param_grid=strength,
+            features=["elo_difference", "market_home", "market_away"],
+        )]
 
     return [
         Candidate(
@@ -148,15 +161,24 @@ def split(data, seasons):
     return data[data["season"].isin(seasons)]
 
 
-def tune(data):
+def with_odds(data):
+    """Only the matches that have bookmaker odds."""
+    if not set(MARKET_COLUMNS) <= set(data.columns):
+        return data.iloc[0:0]
+    return data.dropna(subset=MARKET_COLUMNS)
+
+
+def tune(data, include_market=False):
     """Try every candidate configuration and keep the best validation log-loss."""
+    if include_market:
+        data = with_odds(data)
     train = split(data, TUNE_TRAIN_SEASONS)
     val = split(data, VALIDATION_SEASON)
     if len(train) == 0 or len(val) == 0:
         raise RuntimeError("Not enough seasons loaded for tuning.")
 
     results = []
-    for cand in candidates():
+    for cand in candidates(include_market):
         for params in ParameterGrid(cand.param_grid):
             model = cand.build(params).fit(train[cand.features], train["result"])
             metrics = score(val["result"], ordered_proba(model, val[cand.features]))
@@ -173,6 +195,17 @@ def tune(data):
 
 
 @dataclass
+class MarketComparison:
+    """How the models compare with the bookmakers on test matches with odds."""
+    n_matches: int
+    metrics: dict             # name -> score() result, all on the same matches
+    combined: Candidate       # the stats + market model
+    combined_params: dict
+    stats_vs_market: tuple    # log-loss gain of stats model over market (CI)
+    combined_vs_market: tuple # log-loss gain of stats + market over market (CI)
+
+
+@dataclass
 class Evaluation:
     candidate: Candidate
     params: dict
@@ -185,6 +218,7 @@ class Evaluation:
     importance: pd.DataFrame
     n_train: int
     n_test: int
+    market: MarketComparison = None
 
 
 def evaluate(data):
@@ -235,7 +269,10 @@ def evaluate(data):
         "std": perm.importances_std,
     }).sort_values("importance", ascending=False)
 
+    market = compare_with_market(data, model, cand)
+
     return Evaluation(
+        market=market,
         candidate=cand, params=params, tuning_results=tuning,
         test_metrics=test_metrics, baseline_metrics=baseline_metrics,
         family_test_metrics=family_test_metrics,
@@ -244,9 +281,44 @@ def evaluate(data):
     )
 
 
+def compare_with_market(data, stats_model, stats_candidate):
+    """Score the bookmakers, the stats model and a stats + market model on the
+    same test matches. Returns None if there are no odds in the data."""
+    odds_data = with_odds(data)
+    test = split(odds_data, TEST_SEASON)
+    if len(test) == 0 or len(split(odds_data, VALIDATION_SEASON)) == 0:
+        return None
+    y = test["result"].to_numpy()
+
+    market_proba = test[MARKET_COLUMNS].to_numpy()
+    stats_proba = ordered_proba(stats_model, test[stats_candidate.features])
+
+    best = tune(odds_data, include_market=True).iloc[0]
+    combined, params = best["candidate"], best["params"]
+    train = split(odds_data, EVAL_TRAIN_SEASONS)
+    combined_model = combined.build(params).fit(train[combined.features], train["result"])
+    combined_proba = ordered_proba(combined_model, test[combined.features])
+
+    market_loss = per_match_log_loss(y, market_proba)
+    return MarketComparison(
+        n_matches=len(test),
+        metrics={
+            "Bookmakers (market average odds)": score(y, market_proba),
+            f"{stats_candidate.name} [stats only]": score(y, stats_proba),
+            combined.name: score(y, combined_proba),
+        },
+        combined=combined,
+        combined_params=params,
+        stats_vs_market=bootstrap_difference(market_loss, per_match_log_loss(y, stats_proba)),
+        combined_vs_market=bootstrap_difference(market_loss, per_match_log_loss(y, combined_proba)),
+    )
+
+
 def train_final(data, candidate, params):
     """Retrain the chosen model on every match played so far."""
     data = data.iloc[WARMUP_MATCHES:]
+    if candidate.needs_odds:
+        data = with_odds(data)
     return candidate.build(params).fit(data[candidate.features], data["result"])
 
 

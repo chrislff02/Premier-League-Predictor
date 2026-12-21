@@ -50,3 +50,29 @@ def test_prediction_probabilities_sum_to_one(evaluated):
     probs = predict(model, ev.candidate, match_features(tracker, "Team 01", "Team 02"))
     assert list(probs) == LABELS
     assert sum(probs.values()) == pytest.approx(1.0)
+
+
+def test_market_comparison(evaluated):
+    _, _, ev = evaluated
+    mk = ev.market
+    assert mk is not None and mk.n_matches == 380
+    assert mk.combined.needs_odds
+    market = mk.metrics["Bookmakers (market average odds)"]
+    # Fake bookmakers know the true strengths, so they beat the baseline
+    assert market["log_loss"] < ev.baseline_metrics["log_loss"]
+    mean, low, high = mk.stats_vs_market
+    assert low <= mean <= high
+
+
+def test_market_comparison_skipped_without_odds():
+    league = make_league(seed=1).drop(columns=["odds_home", "odds_draw", "odds_away"])
+    data, _ = build_features(league)
+    assert evaluate(data).market is None
+
+
+def test_combined_model_predicts_with_odds(evaluated):
+    data, tracker, ev = evaluated
+    mk = ev.market
+    model = train_final(data, mk.combined, mk.combined_params)
+    row = match_features(tracker, "Team 01", "Team 02", odds=(2.0, 3.4, 3.8))
+    assert sum(predict(model, mk.combined, row).values()) == pytest.approx(1.0)

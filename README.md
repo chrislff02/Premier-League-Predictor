@@ -20,13 +20,14 @@ against a simple baseline.
    - **Form**: points per game, goals scored and goals conceded over the last
      5 matches.
    - Home-minus-away differences for each of these.
-3. **Model** (`model.py`): compares three model types:
+3. **Model** (`model.py`): compares a baseline and three model types:
    - logistic regression on Elo alone
    - logistic regression on all features
    - a random forest
 
    Each is chosen and tuned by **log-loss**, which scores the probabilities
-   and not just the single predicted result.
+   and not just the single predicted result. The chosen model is then
+   compared with the bookmakers (see Results).
 
 | Stage | Train | Evaluate on |
 |---|---|---|
@@ -57,6 +58,30 @@ The model was trained on 2022–23 to 2024–25 and tested once on the unseen
 - **The baseline** always predicts how often each result happened in
   training. Here that means it always picks a home win.
 
+### Against the bookmakers
+
+Football-data's files also hold the average pre-match odds across
+bookmakers. Turning those odds into probabilities (with the bookmaker's
+margin removed) gives the toughest benchmark there is. All three rows below
+are scored on the same 380 test matches.
+
+| | Log-loss | Accuracy |
+|---|---|---|
+| Bookmakers (market average odds) | **1.015** | **49.5%** |
+| Elo + market (logistic regression) | 1.020 | 49.5% |
+| Elo only (this project's model) | 1.035 | 48.4% |
+
+- The bookmakers are clearly better than the stats model, by 0.019 log-loss
+  (95% CI: 0.002 to 0.037).
+- Adding Elo on top of the odds doesn't beat the odds alone: the difference
+  is −0.005 (95% CI: −0.012 to +0.002). The market already prices in
+  everything the rating knows, plus injuries, team news and much more.
+- Still, a model built from nothing but past scores lands within about 0.02
+  log-loss of the betting market.
+
+The main predictor stays stats-only, so it works for any matchup. When odds
+are available, the prediction is shown next to the market's view.
+
 **Limitations:** draws are never the single most likely outcome, so draw
 recall is 0%. That's normal for football models, and the draw probabilities
 still count toward log-loss and Brier score. The model doesn't know about
@@ -74,7 +99,13 @@ python pl_predictor.py                                  # Arsenal vs Liverpool
 python pl_predictor.py --home "Man City" --away Chelsea
 python pl_predictor.py --list-teams                     # valid team names
 python pl_predictor.py --refresh --show                 # re-download, open charts
+python pl_predictor.py --odds 2.10 3.40 3.60            # compare with these odds
 ```
+
+If the match is in football-data's list of upcoming fixtures, its odds are
+looked up automatically. You can also pass them with `--odds`. The
+prediction then shows three views side by side: your model, the bookmakers'
+implied probabilities, and the Elo + market model.
 
 Team names are matched forgivingly: `"man utd"`, `"Nottingham Forest"` and
 `"spurs"` all work. Charts are saved to `outputs/` as interactive HTML:
@@ -102,14 +133,18 @@ check:
 - that features never use future results
 - the Elo maths
 - team-name matching
-- the full evaluation pipeline
+- odds parsing
+- the full evaluation pipeline, including the bookmaker comparison
+
+The fake league also has fake bookmakers, who know the true team
+strengths.
 
 ## Project structure
 
 ```
-football_data.py   download, cache, clean
-features.py        Elo + form features, team-name matching
-model.py           model selection, evaluation, prediction
+football_data.py   download, cache, clean; match odds and upcoming fixtures
+features.py        Elo + form features, odds -> probabilities, team names
+model.py           model selection, evaluation, bookmaker comparison
 plots.py           Plotly charts
 pl_predictor.py    command-line entry point
 tests/             pytest suite

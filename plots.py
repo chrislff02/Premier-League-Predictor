@@ -71,16 +71,21 @@ def elo_ratings(ratings):
     return fig
 
 
-def prediction(probs, home, away):
+def prediction(sources, home, away):
+    """sources: {"Your model": {"H": p, "D": p, "A": p}, "Bookmakers": {...}, ...}"""
     names = {"H": f"{home} win", "D": "Draw", "A": f"{away} win"}
-    fig = go.Figure(go.Bar(
-        x=[names[l] for l in LABELS], y=[probs[l] for l in LABELS],
-        text=[f"{probs[l]:.1%}" for l in LABELS], textposition="outside",
-    ))
+    fig = go.Figure([
+        go.Bar(
+            name=source,
+            x=[names[l] for l in LABELS], y=[probs[l] for l in LABELS],
+            text=[f"{probs[l]:.1%}" for l in LABELS], textposition="outside",
+        )
+        for source, probs in sources.items()
+    ])
     fig.update_layout(
         title=f"Prediction: {home} (home) vs {away} (away)",
         yaxis=dict(title="Probability", tickformat=".0%", range=[0, 1]),
-        template=TEMPLATE,
+        barmode="group", showlegend=len(sources) > 1, template=TEMPLATE,
     )
     return fig
 

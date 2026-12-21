@@ -69,3 +69,35 @@ def test_missing_season_without_network_returns_none(tmp_path, monkeypatch):
 
     monkeypatch.setattr(football_data.requests, "get", offline)
     assert load_season("2022-23", data_dir=tmp_path) is None
+
+
+ODDS_CSV = """Div,Date,HomeTeam,AwayTeam,FTHG,FTAG,B365H,B365D,B365A,AvgH,AvgD,AvgA
+E0,05/08/2022,Crystal Palace,Arsenal,0,2,4.2,3.6,1.9,4.39,3.59,1.88
+E0,06/08/2022,Fulham,Liverpool,2,2,7.0,4.5,1.45,,,
+E0,06/08/2022,Bournemouth,Aston Villa,2,0,,,,,,
+"""
+
+
+def test_odds_use_average_then_fall_back(tmp_path):
+    path = tmp_path / "odds.csv"
+    path.write_text(ODDS_CSV)
+    df = clean_season(pd.read_csv(path), "2022-23")
+
+    assert df.loc[0, ["odds_home", "odds_draw", "odds_away"]].tolist() == [4.39, 3.59, 1.88]
+    # No market average -> Bet365
+    assert df.loc[1, ["odds_home", "odds_draw", "odds_away"]].tolist() == [7.0, 4.5, 1.45]
+    # No odds at all -> row is kept with NaN odds
+    assert len(df) == 3
+    assert df.loc[2, ["odds_home", "odds_draw", "odds_away"]].isna().all()
+
+
+def test_fixture_odds_lookup(tmp_path, monkeypatch):
+    (tmp_path / "fixtures.csv").write_text(
+        "Div,Date,HomeTeam,AwayTeam,AvgH,AvgD,AvgA\n"
+        "E1,26/12/2026,Leeds,Hull,2.0,3.4,3.9\n"
+        "E0,26/12/2026,Arsenal,Liverpool,1.9,3.8,4.1\n"
+    )
+    monkeypatch.setattr(football_data.requests, "get", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("fresh cache should not download")))
+    assert football_data.load_fixture_odds("Arsenal", "Liverpool", tmp_path) == (1.9, 3.8, 4.1)
+    assert football_data.load_fixture_odds("Liverpool", "Arsenal", tmp_path) is None

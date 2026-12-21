@@ -36,6 +36,10 @@ FEATURE_COLUMNS = [
     "conceded_difference",
 ]
 
+# Bookmaker probabilities, from the pre-match odds (not used by the
+# stats-only models, which work for any matchup without odds)
+MARKET_COLUMNS = ["market_home", "market_draw", "market_away"]
+
 TEAM_ALIASES = {
     "manchester united": "Man United",
     "man utd": "Man United",
@@ -159,6 +163,18 @@ class TeamTracker:
             self.newcomer_elo = sum(relegated_elos) / len(relegated_elos)
 
 
+def implied_probabilities(odds_home, odds_draw, odds_away):
+    """Turn decimal odds into probabilities that sum to 1.
+
+    1 / odds adds up to a bit more than 1 because of the bookmaker's margin,
+    so each value is divided by the total (proportional margin removal).
+    Works on single numbers or pandas Series.
+    """
+    inverse = [1 / odds_home, 1 / odds_draw, 1 / odds_away]
+    total = inverse[0] + inverse[1] + inverse[2]
+    return [value / total for value in inverse]
+
+
 def build_features(matches):
     """Add pre-match features to every row of a chronologically sorted table.
 
@@ -190,12 +206,28 @@ def build_features(matches):
         )
 
     feature_table = pd.DataFrame(rows, columns=FEATURE_COLUMNS, index=matches.index)
+
+    if {"odds_home", "odds_draw", "odds_away"} <= set(matches.columns):
+        probs = implied_probabilities(
+            matches["odds_home"], matches["odds_draw"], matches["odds_away"]
+        )
+        for column, values in zip(MARKET_COLUMNS, probs):
+            feature_table[column] = values
+
     return pd.concat([matches, feature_table], axis=1), tracker
 
 
-def match_features(tracker, home, away):
-    """One-row DataFrame of features for an upcoming match."""
-    return pd.DataFrame([tracker.features(home, away)], columns=FEATURE_COLUMNS)
+def match_features(tracker, home, away, odds=None):
+    """One-row DataFrame of features for an upcoming match.
+
+    odds: optional (home, draw, away) decimal odds to add market columns.
+    """
+    row = tracker.features(home, away)
+    columns = list(FEATURE_COLUMNS)
+    if odds is not None:
+        row.update(zip(MARKET_COLUMNS, implied_probabilities(*odds)))
+        columns += MARKET_COLUMNS
+    return pd.DataFrame([row], columns=columns)
 
 
 def resolve_team(name, known_teams):

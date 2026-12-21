@@ -23,6 +23,30 @@ SEASONS = {
 CURRENT_SEASON_MAX_AGE_HOURS = 24
 REQUIRED_COLUMNS = ["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"]
 
+# Pre-match decimal odds, best source first. "Avg" is the average across
+# bookmakers, collected before kickoff (the closing odds are the "AvgC" columns,
+# which aren't used). Missing values fall back to the next source.
+ODDS_SOURCES = [("AvgH", "AvgD", "AvgA"), ("B365H", "B365D", "B365A"), ("PSH", "PSD", "PSA")]
+ODDS_COLUMNS = ["odds_home", "odds_draw", "odds_away"]
+FIXTURES_URL = "https://www.football-data.co.uk/fixtures.csv"
+FIXTURES_MAX_AGE_HOURS = 6
+
+
+def extract_odds(raw):
+    """Decimal home/draw/away odds for each row, NaN where none are given."""
+    odds = pd.DataFrame(np.nan, index=raw.index, columns=ODDS_COLUMNS)
+    for source in ODDS_SOURCES:
+        if not all(col in raw.columns for col in source):
+            continue
+        values = raw[list(source)].apply(pd.to_numeric, errors="coerce")
+        values.columns = ODDS_COLUMNS
+        # Odds of 1.0 or less are not real prices
+        values = values.where(values > 1.0)
+        complete = values.notna().all(axis=1)
+        fill = odds.isna().any(axis=1) & complete
+        odds.loc[fill] = values.loc[fill]
+    return odds
+
 
 def clean_season(raw, season):
     """Turn a raw football-data CSV into a tidy match table."""
@@ -40,7 +64,8 @@ def clean_season(raw, season):
     df["away_goals"] = pd.to_numeric(df["away_goals"], errors="coerce")
 
     # Drops blank rows and fixtures that haven't been played yet
-    df = df.dropna().copy()
+    played = df.notna().all(axis=1)
+    df = pd.concat([df, extract_odds(raw)], axis=1)[played].copy()
 
     df["home_team"] = df["home_team"].astype(str).str.strip()
     df["away_team"] = df["away_team"].astype(str).str.strip()
@@ -91,6 +116,33 @@ def load_season(season, refresh=False, data_dir=DATA_DIR):
         print(f"  Using cached {season}")
 
     return clean_season(pd.read_csv(path, encoding="utf-8-sig"), season)
+
+
+def load_fixture_odds(home, away, data_dir=DATA_DIR):
+    """Odds for an upcoming Premier League match from football-data's weekly
+    fixtures list, as (home, draw, away) decimal odds. None if not listed."""
+    path = Path(data_dir) / "fixtures.csv"
+    try:
+        if not path.exists() or _age_hours(path) > FIXTURES_MAX_AGE_HOURS:
+            response = requests.get(FIXTURES_URL, timeout=15)
+            response.raise_for_status()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(response.text, encoding="utf-8")
+        raw = pd.read_csv(path, encoding="utf-8-sig")
+    except (requests.RequestException, OSError, pd.errors.ParserError):
+        return None
+
+    if not {"Div", "HomeTeam", "AwayTeam"} <= set(raw.columns):
+        return None
+    raw = raw[raw["Div"] == "E0"]
+    match = raw[
+        (raw["HomeTeam"].astype(str).str.strip() == home)
+        & (raw["AwayTeam"].astype(str).str.strip() == away)
+    ]
+    if match.empty:
+        return None
+    odds = extract_odds(match).iloc[0]
+    return None if odds.isna().any() else tuple(float(x) for x in odds)
 
 
 def load_matches(refresh=False, data_dir=DATA_DIR):

@@ -11,6 +11,19 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
+def bookmaker_odds(home_rate, away_rate, rng, margin=0.05, noise=0.15):
+    """Fake bookmaker odds: true outcome chances, blurred a bit, plus a margin."""
+    goals = np.arange(11)
+    log_fact = np.cumsum(np.log(np.maximum(goals, 1)))
+    ph = np.exp(goals * np.log(home_rate) - home_rate - log_fact)
+    pa = np.exp(goals * np.log(away_rate) - away_rate - log_fact)
+    grid = np.outer(ph, pa)
+    probs = np.array([np.tril(grid, -1).sum(), np.trace(grid), np.triu(grid, 1).sum()])
+    probs = probs * np.exp(rng.normal(0, noise, 3))
+    probs = probs / probs.sum() * (1 + margin)
+    return np.round(1 / probs, 2)
+
+
 def make_league(seasons=("2022-23", "2023-24", "2024-25", "2025-26"),
                 n_teams=20, n_promoted=3, seed=0):
     """Generate a fake league with hidden team strengths and Poisson goals.
@@ -34,20 +47,25 @@ def make_league(seasons=("2022-23", "2023-24", "2024-25", "2025-26"),
         teams = list(strengths)
         fixtures = [(h, a) for h in teams for a in teams if h != a]
         rng.shuffle(fixtures)
-        start = pd.Timestamp(f"{2022 + s}-08-10")
+        # One "matchday" of 10 games per week
+        matchdays = pd.date_range(f"{2022 + s}-08-10", periods=len(fixtures) // 10 + 1, freq="7D")
 
         for i, (home, away) in enumerate(fixtures):
             home_rate = np.exp(0.30 + strengths[home] - strengths[away])
             away_rate = np.exp(0.05 + strengths[away] - strengths[home])
             hg, ag = rng.poisson(home_rate), rng.poisson(away_rate)
+            odds = bookmaker_odds(home_rate, away_rate, rng)
             rows.append({
                 "season": season,
-                "date": start + pd.Timedelta(days=i // 10 * 7),
+                "date": matchdays[i // 10],
                 "home_team": home,
                 "away_team": away,
                 "home_goals": int(hg),
                 "away_goals": int(ag),
                 "result": "H" if hg > ag else ("A" if ag > hg else "D"),
+                "odds_home": odds[0],
+                "odds_draw": odds[1],
+                "odds_away": odds[2],
             })
 
     return pd.DataFrame(rows).sort_values("date", kind="stable").reset_index(drop=True)

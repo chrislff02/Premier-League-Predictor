@@ -5,6 +5,7 @@ Usage:
     python pl_predictor.py --home "Man City" --away Chelsea
     python pl_predictor.py --list-teams
     python pl_predictor.py --refresh --show             # re-download, open charts
+    python pl_predictor.py --odds 2.10 3.40 3.60        # compare with these odds
 """
 
 import argparse
@@ -16,7 +17,8 @@ import pandas as pd
 
 import plots
 from features import build_features, match_features, resolve_team
-from football_data import load_matches
+from features import implied_probabilities
+from football_data import load_fixture_odds, load_matches
 from model import (
     LABEL_NAMES, TEST_SEASON, VALIDATION_SEASON, WARMUP_MATCHES, evaluate, predict,
     train_final,
@@ -33,6 +35,9 @@ def parse_args():
                         help="re-download every season instead of using the cache")
     parser.add_argument("--show", action="store_true",
                         help="open the charts in your browser")
+    parser.add_argument("--odds", nargs=3, type=float, metavar=("HOME", "DRAW", "AWAY"),
+                        help="decimal odds for this match (otherwise looked up "
+                             "in football-data's upcoming fixtures)")
     parser.add_argument("--list-teams", action="store_true",
                         help="print the teams in the latest season and exit")
     return parser.parse_args()
@@ -66,6 +71,19 @@ def print_evaluation(ev):
     if low <= 0:
         print("  -> the interval includes 0, so the gain may be noise")
 
+    if ev.market is not None:
+        mk = ev.market
+        print(f"\nVS THE BOOKMAKERS ({mk.n_matches} test matches with odds)")
+        print("=" * 60)
+        for name, m in mk.metrics.items():
+            print(f"  {name:<46} log-loss {m['log_loss']:.4f}  accuracy {m['accuracy']:.1%}")
+        for label, (mean, low, high) in [
+            ("Stats model vs bookmakers:  ", mk.stats_vs_market),
+            ("Stats + market vs bookmakers:", mk.combined_vs_market),
+        ]:
+            verdict = "better" if low > 0 else ("worse" if high < 0 else "no clear difference")
+            print(f"{label} {mean:+.4f} log-loss (95% CI {low:+.4f} to {high:+.4f}) -> {verdict}")
+
     cm = pd.DataFrame(
         t["confusion_matrix"],
         index=[f"Actual {LABEL_NAMES[l]}" for l in "HDA"],
@@ -89,6 +107,13 @@ def save_metrics(ev, path):
         "log_loss_gain_ci95": list(ev.log_loss_gain),
         "all_models": {k: clean(v) for k, v in ev.family_test_metrics.items()},
     }
+    if ev.market is not None:
+        report["vs_bookmakers"] = {
+            "matches": ev.market.n_matches,
+            "models": {k: clean(v) for k, v in ev.market.metrics.items()},
+            "stats_vs_market_log_loss_gain_ci95": list(ev.market.stats_vs_market),
+            "combined_vs_market_log_loss_gain_ci95": list(ev.market.combined_vs_market),
+        }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2))
 
@@ -125,18 +150,41 @@ def main():
     print(f"\nFinal model trained on {len(data) - WARMUP_MATCHES} matches through "
           f"{matches['date'].max():%d %b %Y}")
 
-    probs = predict(model, ev.candidate, match_features(tracker, home, away))
+    sources = {"Your model": predict(model, ev.candidate, match_features(tracker, home, away))}
+
+    odds = tuple(args.odds) if args.odds else load_fixture_odds(home, away)
+    if odds is not None:
+        sources["Bookmakers"] = dict(zip("HDA", implied_probabilities(*odds)))
+        if ev.market is not None:
+            mk = ev.market
+            combined_model = train_final(data, mk.combined, mk.combined_params)
+            sources["Elo + market"] = predict(
+                combined_model, mk.combined, match_features(tracker, home, away, odds)
+            )
+
     print(f"\nPREDICTION: {home} (home) vs {away} (away)")
     print("=" * 60)
+    if odds is not None:
+        source = "your --odds" if args.odds else "football-data's upcoming fixtures"
+        print(f"Odds {odds[0]:.2f} / {odds[1]:.2f} / {odds[2]:.2f} from {source}")
+    else:
+        print("(no odds for this match; pass --odds HOME DRAW AWAY to compare)")
     names = {"H": f"{home} win", "D": "Draw", "A": f"{away} win"}
+    print(f"  {'':<28}" + "".join(f"{name:>14}" for name in sources))
     for label in "HDA":
-        print(f"  {names[label]:<28}{probs[label]:.1%}")
+        print(f"  {names[label]:<28}" + "".join(f"{p[label]:>14.1%}" for p in sources.values()))
 
     ratings = pd.DataFrame(
         [(t, tracker.state(t).elo) for t in current_teams], columns=["team", "elo"]
     ).sort_values("elo", ascending=False)
 
-    plots.save(plots.model_comparison(ev.family_test_metrics, TEST_SEASON),
+    comparison = dict(ev.family_test_metrics)
+    if ev.market is not None and ev.market.n_matches == ev.n_test:
+        # Same 380 matches, so the bookmakers can go on the same chart
+        for name, metrics in ev.market.metrics.items():
+            if "[stats only]" not in name:
+                comparison[name] = metrics
+    plots.save(plots.model_comparison(comparison, TEST_SEASON),
                OUTPUT_DIR / "model_comparison.html", args.show)
     plots.save(plots.confusion_matrix(ev.test_metrics["confusion_matrix"], TEST_SEASON,
                                       ev.candidate.name),
@@ -144,7 +192,7 @@ def main():
     plots.save(plots.feature_importance(ev.importance, ev.candidate.name),
                OUTPUT_DIR / "feature_importance.html", args.show)
     plots.save(plots.elo_ratings(ratings), OUTPUT_DIR / "elo_ratings.html", args.show)
-    plots.save(plots.prediction(probs, home, away),
+    plots.save(plots.prediction(sources, home, away),
                OUTPUT_DIR / "prediction.html", args.show)
     save_metrics(ev, OUTPUT_DIR / "metrics.json")
     print(f"\nCharts and metrics saved to {OUTPUT_DIR}/")

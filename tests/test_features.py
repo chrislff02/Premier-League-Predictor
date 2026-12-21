@@ -3,7 +3,8 @@ import pytest
 
 from conftest import make_league
 from features import (
-    FEATURE_COLUMNS, START_ELO, TeamTracker, build_features, match_features, resolve_team,
+    FEATURE_COLUMNS, MARKET_COLUMNS, START_ELO, TeamTracker, build_features,
+    implied_probabilities, match_features, resolve_team,
 )
 
 
@@ -94,3 +95,19 @@ def test_resolve_team(typed, expected):
 def test_resolve_team_suggests_close_names():
     with pytest.raises(ValueError, match="Did you mean: Liverpool"):
         resolve_team("Liverpol", {"Arsenal", "Liverpool"})
+
+
+def test_implied_probabilities_remove_margin():
+    probs = implied_probabilities(2.0, 3.5, 4.0)
+    assert sum(probs) == pytest.approx(1.0)
+    # Order is kept: the shortest price is the most likely result
+    assert probs[0] > probs[2] > probs[1] or probs[0] > probs[1] > probs[2]
+    assert probs[0] == pytest.approx((1 / 2.0) / (1 / 2.0 + 1 / 3.5 + 1 / 4.0))
+
+
+def test_market_columns_added_when_odds_present(league):
+    data, tracker = build_features(league)
+    assert data[MARKET_COLUMNS].sum(axis=1).round(9).eq(1).all()
+    row = match_features(tracker, "Team 01", "Team 02", odds=(2.0, 3.5, 4.0))
+    assert list(row.columns) == FEATURE_COLUMNS + MARKET_COLUMNS
+    assert "market_home" not in match_features(tracker, "Team 01", "Team 02").columns

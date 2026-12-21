@@ -11,3 +11,4 @@ outputs/
 # The in-progress season changes daily; completed seasons stay committed
 # so results can be reproduced exactly.
 data/E0_2627.csv
+data/fixtures.csv
