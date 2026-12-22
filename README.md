@@ -5,6 +5,8 @@ probabilities. It uses an Elo rating system and recent form, both built only
 from matches played *before* kickoff. The models are compared honestly
 against a simple baseline.
 
+![Current Elo ratings for the 2026–27 Premier League teams](docs/elo_ratings.png)
+
 ## How it works
 
 1. **Data** (`football_data.py`): downloads results from
@@ -70,6 +72,8 @@ are scored on the same 380 test matches.
 | Bookmakers (market average odds) | **1.015** | **49.5%** |
 | Elo + market (logistic regression) | 1.020 | 49.5% |
 | Elo only (this project's model) | 1.035 | 48.4% |
+
+![Log-loss improvement over the baseline for each model and the bookmakers](docs/model_comparison.png)
 
 - The bookmakers are clearly better than the stats model, by 0.019 log-loss
   (95% CI: 0.002 to 0.037).
